@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>פתיחת קופה - Xprinter</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;font-family:Arial,sans-serif;background:#f5f6f8;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{width:min(520px,100%);background:#fff;border-radius:24px;padding:28px;box-shadow:0 10px 35px #0002;text-align:center}
+    h1{margin:0 0 8px;font-size:28px}.sub{color:#666;margin-bottom:24px}
+    button{width:100%;border:0;border-radius:18px;padding:22px;font-size:24px;font-weight:700;cursor:pointer;margin:8px 0}
+    #connect{background:#222;color:#fff}
+    #open{background:#11a683;color:#fff}
+    #open:disabled{opacity:.4;cursor:not-allowed}
+    #status{margin-top:18px;padding:14px;border-radius:12px;background:#f0f2f4;min-height:48px;white-space:pre-wrap}
+    .small{font-size:13px;color:#777;margin-top:16px;line-height:1.5}
+  </style>
+</head>
+<body>
+<div class="card">
+  <h1>🧾 Xprinter XP-N160II</h1>
+  <div class="sub">USB • הדפסה מינימלית • פתיחת מגירה</div>
+  <button id="connect">1. חבר מדפסת USB</button>
+  <button id="open" disabled>🔓 פתח קופה</button>
+  <div id="status">ממתין לחיבור…</div>
+  <div class="small">יש לפתוח ב-Chrome באנדרואיד דרך HTTPS. בחיבור הראשון Chrome יבקש לבחור התקן USB.</div>
+</div>
+<script>
+let device=null, iface=null, outEndpoint=null;
+const statusEl=document.getElementById('status');
+const openBtn=document.getElementById('open');
+
+function status(t){ statusEl.textContent=t; }
+
+async function connectPrinter(){
+  if(!('usb' in navigator)){
+    status('WebUSB אינו זמין בדפדפן הזה. נסה Chrome באנדרואיד ובדף HTTPS.');
+    return;
+  }
+  try{
+    device=await navigator.usb.requestDevice({filters:[]});
+    await device.open();
+    if(device.configuration===null) await device.selectConfiguration(1);
+
+    // Find an interface with a BULK OUT endpoint.
+    let found=false;
+    for(const intf of device.configuration.interfaces){
+      for(const alt of intf.alternates){
+        const ep=alt.endpoints.find(e=>e.direction==='out' && e.type==='bulk');
+        if(ep){
+          try{
+            await device.claimInterface(intf.interfaceNumber);
+            if(intf.alternate.alternateSetting!==alt.alternateSetting){
+              await device.selectAlternateInterface(intf.interfaceNumber,alt.alternateSetting);
+            }
+            iface=intf.interfaceNumber;
+            outEndpoint=ep.endpointNumber;
+            found=true;
+            break;
+          }catch(e){}
+        }
+      }
+      if(found) break;
+    }
+    if(!found) throw new Error('לא נמצאה יציאת USB מתאימה במדפסת');
+    openBtn.disabled=false;
+    status('מחובר: '+(device.productName || 'Xprinter')+'\nמוכן לפתיחת הקופה.');
+  }catch(e){
+    status('החיבור נכשל: '+e.message);
+  }
+}
+
+async function send(bytes){
+  if(!device || !device.opened || outEndpoint===null) throw new Error('המדפסת אינה מחוברת');
+  const r=await device.transferOut(outEndpoint,new Uint8Array(bytes));
+  if(r.status!=='ok') throw new Error('שליחת USB נכשלה: '+r.status);
+}
+
+async function openDrawer(){
+  openBtn.disabled=true;
+  try{
+    // ESC @ = initialize
+    // "." + LF = minimal visible print/feed
+    // ESC p m t1 t2 = cash drawer pulse (pin 2 / drawer 1)
+    const data=[
+      0x1B,0x40,
+      0x2E,0x0A,
+      0x1B,0x70,0x00,0x19,0xFA
+    ];
+    await send(data);
+    status('✓ הפקודה נשלחה למדפסת.\nהודפס מעט נייר ונשלחה פקודת פתיחת מגירה.');
+  }catch(e){
+    status('שגיאה: '+e.message);
+  }finally{
+    openBtn.disabled=false;
+  }
+}
+
+document.getElementById('connect').addEventListener('click',connectPrinter);
+openBtn.addEventListener('click',openDrawer);
+
+navigator.usb?.addEventListener('disconnect',e=>{
+  if(device && e.device===device){
+    device=null; iface=null; outEndpoint=null; openBtn.disabled=true;
+    status('המדפסת נותקה.');
+  }
+});
+</script>
+</body>
+</html>
